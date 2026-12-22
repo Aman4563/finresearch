@@ -123,6 +123,20 @@ def test_api_web_and_pgvector_problems_when_postgres_is_up():
     assert hc.decide(_with(OK, api_ok=None, web_ok=None), CFG).problems == ()
 
 
+def test_a_web_app_that_is_running_but_silent_since_its_start_may_be_waiting_for_a_privacy_prompt():
+    """#523 on the owner's Mac: the job ran, the port did not answer and the log ended at "starting", because macOS
+    was asking whether node may read the Desktop folder."""
+    silent = hc.decide(_with(OK, web_ok=False, web_silent=True), CFG)
+    msg = silent.problems[0].message
+    assert keys(silent) == ["web"] and "privacy prompt" in msg and "launchctl kickstart -k" in msg
+    for other in (False, None):  # it has printed something since, or the job or its log could not be read
+        assert (
+            "privacy prompt"
+            not in hc.decide(_with(OK, web_ok=False, web_silent=other), CFG).problems[0].message
+        )
+    assert hc.decide(_with(OK, web_silent=True), CFG).problems == ()  # it answers: nothing to report
+
+
 # ---------------------------------------------------------------------------------------------- plan (rate limit)
 def test_a_problem_is_notified_on_its_second_run_then_every_six_hours_and_recovery_resets_it():
     pr = hc.decide(_with(OK, api_ok=False), CFG).problems
@@ -305,6 +319,35 @@ def test_gather_reads_the_lock_only_when_postgres_is_down_and_pgvector_from_the_
     assert (old.api_ok, old.vector_ok, old.web_ok) == (True, None, True)
     bad = hc.gather(cfg, runner({"pg_isready": (0, "")}), {cfg.api: (500, None), cfg.web: (502, None)}.get)
     assert (bad.api_ok, bad.vector_ok, bad.web_ok) == (False, None, False)
+
+
+START = "2026-11-23T16:01:09+0530 run-service web: port 3100 is free: starting"
+
+
+@pytest.mark.parametrize("state, log, silent", [
+    ("state = running", f"old line\n{START}\n", True),
+    ("state = running", f"{START}\n✓ Ready in 214ms\n", False),  # it has printed something since
+    ("state = running", "", False),  # not even the launcher's line: another fault
+    ("state = running", None, None),  # no log to read
+    ("state = spawn scheduled", f"{START}\n", False),  # not running: it exited after its start
+    (None, f"{START}\n", None),  # launchctl does not know the job (the app is started by hand)
+])  # fmt: skip
+def test_gather_calls_the_web_app_silent_only_when_its_job_runs_and_the_log_ends_at_the_start(
+    tmp_path, state, log, silent
+):
+    web_log = tmp_path / "web.launchd.log"
+    if log is not None:
+        web_log.write_text(log)
+    cfg = hc.Config(pgdata=tmp_path, domain="gui/501", web_log=web_log)
+    job = (113, "") if state is None else (0, f"gui/501/in.finresearch.web = {{\n\t{state}\n}}\n")
+    run = runner({"pg_isready": (0, ""), "launchctl": job})
+    got = hc.gather(cfg, run, {cfg.api: (200, {"ok": True}), cfg.web: (None, None)}.get)
+    assert (got.web_ok, got.web_silent) == (False, silent)
+    assert ["launchctl", "print", "gui/501/in.finresearch.web"] in run.calls
+    # an app that answers is not looked at
+    ok = runner({"pg_isready": (0, "")})
+    assert hc.gather(cfg, ok, {cfg.api: (200, {"ok": True}), cfg.web: (200, None)}.get).web_silent is None
+    assert not [c for c in ok.calls if c[0] == "launchctl"]
 
 
 def test_the_move_renames_next_to_itself_and_never_deletes_or_replaces(tmp_path):

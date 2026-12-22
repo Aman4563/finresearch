@@ -69,6 +69,7 @@ class Probes:
     postgres_running: bool | None = None  # any process named postgres, of any user
     api_ok: bool | None = None  # GET /api/health answered 200
     web_ok: bool | None = None  # the web app answered below 500
+    web_silent: bool | None = None  # when it did not: its job runs and has printed nothing since the start
     vector_ok: bool | None = None  # /api/health's "vector"
 
 
@@ -93,6 +94,7 @@ class Config:
     pgport: int = 5432
     api: str = "http://127.0.0.1:8710/api/health"
     web: str = "http://127.0.0.1:3100/"
+    web_log: Path = REPO / "data" / "logs" / "web.launchd.log"
     state: Path = REPO / "data" / "state" / "healthcheck.json"
     move_stale_pid: bool = False
     notify: bool = True
@@ -110,6 +112,7 @@ class Config:
             pgport=int(e.get("FINRESEARCH_HEALTH_PGPORT") or d.pgport),
             api=e.get("FINRESEARCH_HEALTH_API") or d.api,
             web=e.get("FINRESEARCH_HEALTH_WEB") or d.web,
+            web_log=Path(e.get("FINRESEARCH_HEALTH_WEB_LOG") or d.web_log),
             state=Path(e.get("FINRESEARCH_HEALTH_STATE") or d.state),
             move_stale_pid=e.get("FINRESEARCH_HEALTH_MOVE_STALE_PID", "")
             == "1",  # exactly "1": nothing else opts in
@@ -222,8 +225,11 @@ def decide(p: Probes, cfg: Config) -> Decision:
                                "installed), so document search fails. Rebuild it for this Postgres: see "
                                "docs/dev/ENGINEERING_HANDOFF.md, 'pgvector on Postgres 17'."))  # fmt: skip
     if p.web_ok is False:  # the web app serves pages without the database: reported on its own
+        prompt = ("Its job is running but has printed nothing since it started: macOS may be showing a privacy prompt "
+                  '("... would like to access files in your Desktop folder"). Look for it and click Allow. '
+                  "If there is none: ") if p.web_silent else ""  # fmt: skip
         out.append(Problem("web", "FinResearch web app is not answering",
-                           f"{cfg.web} does not answer. Restart: launchctl kickstart -k {cfg.domain}/"
+                           f"{cfg.web} does not answer. {prompt}Restart: launchctl kickstart -k {cfg.domain}/"
                            f"{cfg.label_web}; log: data/logs/web.launchd.log"))  # fmt: skip
     return Decision(tuple(out), action, pid)
 
@@ -318,6 +324,23 @@ def any_postgres(run: Run = run_command) -> bool | None:
     return seen
 
 
+def silent_since_start(log: Path, label: str, domain: str, run: Run = run_command) -> bool | None:
+    """Whether a launchd job is running and the last line of its log is still the launcher's "starting"
+    (run-service.sh), so the service itself has printed nothing. None when launchd or the log cannot say."""
+    rc, job = run(["launchctl", "print", f"{domain}/{label}"])
+    if rc != 0:
+        return None
+    try:
+        with log.open("rb") as f:
+            f.seek(max(0, log.stat().st_size - 4096))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    last = next((ln for ln in reversed(lines) if ln.strip()), "")
+    running = any(ln.strip() == "state = running" for ln in job.splitlines())
+    return running and " run-service " in last and last.endswith(": starting")
+
+
 def http_get(url: str, timeout: float = 5.0) -> tuple[int | None, Any]:
     """(status, JSON body or None) without any proxy; (None, None) when nothing answered."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -346,6 +369,7 @@ def gather(
         vector = body.get("vector") if api_ok and isinstance(body, dict) else None
         vector_ok = vector if isinstance(vector, bool) else None
     web_status, _ = get(cfg.web)
+    web_ok = web_status is not None and web_status < 500
     return Probes(
         pg=pg,
         pid_file=pid_file,
@@ -353,7 +377,8 @@ def gather(
         pid_command=pid_command(pid, run) if pid is not None else None,
         postgres_running=any_postgres(run) if pg == DOWN else None,
         api_ok=api_ok,
-        web_ok=web_status is not None and web_status < 500,
+        web_ok=web_ok,
+        web_silent=None if web_ok else silent_since_start(cfg.web_log, cfg.label_web, cfg.domain, run),
         vector_ok=vector_ok,
     )
 

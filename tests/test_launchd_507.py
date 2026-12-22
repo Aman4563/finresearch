@@ -9,6 +9,7 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -234,6 +235,8 @@ def test_the_scripts_hold_no_kill_and_read_no_secrets():
         code = "\n".join(
             ln for ln in (LAUNCHD / name).read_text().splitlines() if not ln.lstrip().startswith("#")
         )
+        # the launcher passes a stop signal on to the service it started itself (#529); nothing else is ever signalled
+        code = code.replace('kill -TERM "$child"', "", 1) if name == "run-service.sh" else code
         assert not re.search(r"\b(kill|pkill|killall)\b", code), name
         for never in (".pgpass", ".env", "security ", "find-generic-password", "api_token"):
             assert never not in code, (name, never)
@@ -257,8 +260,11 @@ def _fake_tools(box: Box) -> Path:
 
 
 def _launch(box: Box, service: str, **env: str) -> subprocess.Popen:
-    return subprocess.Popen(["bash", str(box.repo / "scripts" / "launchd" / "run-service.sh"), service],
-                            env=box.env(**env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)  # fmt: skip
+    return subprocess.Popen(["/bin/bash", str(box.repo / "scripts" / "launchd" / "run-service.sh"), service],
+                            env=box.env(**env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            # as under launchd, also when the tests run in the background, where a shell starts
+                            # everything with INT ignored and bash cannot trap a signal ignored at its start
+                            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))  # fmt: skip
 
 
 def test_the_launcher_starts_each_service_as_it_is_started_by_hand(box):
@@ -275,9 +281,7 @@ def test_the_launcher_starts_each_service_as_it_is_started_by_hand(box):
             repo,
             f"-i uv run finresearch serve --port {api} --log-file {repo}/data/logs/serve.log",
         ),
-        # under caffeinate like the API (#523): with node as the job's main process macOS held the web app at a
-        # "node would like to access files in your Desktop folder" prompt until someone answered it
-        ("caffeinate", f"{repo}/web", f"-i pnpm start -H 127.0.0.1 -p {web}"),
+        ("pnpm", f"{repo}/web", f"start -H 127.0.0.1 -p {web}"),
         ("uv", repo, f"run --no-project --quiet python {repo}/scripts/healthcheck.py"),
     ]
     bad = _launch(box, "everything")
@@ -302,3 +306,57 @@ def test_the_launcher_never_starts_a_second_copy_while_the_port_answers(box):
     assert f"port {port} already answers" in out and "not starting a second one" in out
     assert f"port {port} is free: starting" in out
     assert calls.read_text().startswith("caffeinate|") and calls.read_text().count("\n") == 1
+
+
+# ---------------------------------------------------------------------------------------------- the main process (#529)
+def _service(box: Box, body: str) -> Path:
+    """`caffeinate`, `pnpm` and `uv` as one fake service: it writes its own and its parent's PID, then runs `body`."""
+    out = box.bin.parent / "service.calls"
+    for tool in ("caffeinate", "pnpm", "uv"):
+        _exe(box.bin / tool, f'#!/bin/bash\nout="{out}"\n{body}\n')
+    return out
+
+
+def _wait_for(path: Path, text: str) -> str:
+    for _ in range(200):
+        if path.exists() and text in path.read_text():
+            return path.read_text()
+        time.sleep(0.05)
+    raise AssertionError(f"{text!r} never appeared in {path}")
+
+
+@pytest.mark.parametrize("service", ["api", "web", "healthcheck"])
+def test_the_launcher_stays_the_jobs_main_process_and_ends_with_the_services_status(box, service):
+    """macOS asks for folder access on behalf of a job's main process. That must be /bin/bash, which only a macOS
+    update replaces, not uv or node, which a Homebrew upgrade does (#529)."""
+    out = _service(box, 'echo "$$ $PPID" > "$out"; exit 7')
+    p = _launch(box, service, FINRESEARCH_API_PORT=str(_free_port()), FINRESEARCH_WEB_PORT=str(_free_port()))
+    assert p.wait(timeout=30) == 7
+    pid, parent = map(int, out.read_text().split())
+    assert parent == p.pid and pid != p.pid
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_signal_reaches_the_service_and_the_launcher_waits_for_it(box, sig):
+    """launchd stops a job by signalling its main process. INT is passed on as TERM: a script's background child
+    starts with INT ignored. The service takes a moment to stop, and the launcher must not leave before it."""
+    out = _service(box, 'trap \'echo stopping >> "$out"; sleep 0.5; echo stopped >> "$out"; exit 3\' TERM\n'
+                        'echo up >> "$out"\nwhile :; do sleep 0.05; done')  # fmt: skip
+    p = _launch(box, "api", FINRESEARCH_API_PORT=str(_free_port()))
+    try:
+        _wait_for(out, "up")
+        p.send_signal(sig)
+        assert p.wait(timeout=30) == 3
+    finally:
+        if p.poll() is None:
+            p.kill()  # this test's own child
+    assert out.read_text().split() == ["up", "stopping", "stopped"]
+
+
+def test_the_launcher_says_when_it_starts_a_service(box):
+    """The health check reads this line: when it is the log's last one, the service has printed nothing since."""
+    _service(box, "exit 0")
+    port = _free_port()
+    p = _launch(box, "web", FINRESEARCH_WEB_PORT=str(port))
+    assert p.wait(timeout=30) == 0
+    assert p.stdout.read().rstrip().endswith(f"port {port} is free: starting")
