@@ -305,7 +305,11 @@ async def test_nightly_harvest_retries_an_old_transient_error_row_with_backoff(d
         fail["on"] = False
         assert (await run(d + timedelta(days=60)))["fetched"] == 0  # exhausted: left for a manual harvest
         with session_scope() as s:  # a row that still has an attempt left completes once NSE answers
-            s.scalar(select(IpoHistory).where(IpoHistory.symbol == "SWIGGY")).source = {"fetch_attempts": 3}
+            row = s.scalar(select(IpoHistory).where(IpoHistory.symbol == "SWIGGY"))
+            row.source = {"fetch_attempts": 3}
+            # with no last_attempt the wait is counted from updated_at, which the harvest set to the real clock: from
+            # 26-Nov-2026 on that was too close to (then after) the test's own day, and the row was never due
+            row.updated_at = datetime(2026, 10, 7, 20, tzinfo=IST)
         out = await run(d + timedelta(days=60))
     assert out["fetched"] == 1 and out.get("complete") == 1 and swiggy()[0] == "complete"
 
