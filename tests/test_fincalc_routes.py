@@ -36,6 +36,7 @@ LEFT_OUT = {
     },
     "bonds": {
         "coupon_dates": SCHEDULE, "previous_coupon": SCHEDULE, "cash_flows": SCHEDULE,
+        "interest": "the sum under accrued_interest (#519), which is the function to call",
         "post_tax_yield": "right only for a bond bought at par (live bond run 12): after_tax_ytm and "
                           "after_tax_par_yield cover both cases",
     },

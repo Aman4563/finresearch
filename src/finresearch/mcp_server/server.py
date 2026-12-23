@@ -295,9 +295,10 @@ _FINCALC_MODULES = {
 # most and no claim could bind hundreds of points: amfi_nav_history and fund_sip_outcome compute on the full series);
 # the float helpers of the fund ranking, written for Python numbers (given the strings agents pass, funds.median and
 # percentile_rank would order them as text and wilson_interval and effective_windows fail); bonds.post_tax_yield
-# (right only at par: after_tax_ytm and after_tax_par_yield cover both cases); and the bond schedule functions, whose
-# stepped-back dates are a pricing convention, not the terms the offer document states. fincalc.credit is not
-# exposed: its deciding argument is a rating grade, a word that save_claim cannot bind to a cited claim.
+# (right only at par: after_tax_ytm and after_tax_par_yield cover both cases); the bond schedule functions, whose
+# stepped-back dates are a pricing convention, not the terms the offer document states; and bonds.interest, the sum
+# under accrued_interest, which is the function to call. fincalc.credit is not exposed: its deciding argument is a
+# rating grade, a word that save_claim cannot bind to a cited claim.
 _FINCALC_ONLY = {
     "funds": ("annualised_return", "expense_drag"),
     "bonds": ("accrued_interest", "after_tax_par_yield", "after_tax_ytm", "clean_price", "current_yield",
@@ -643,7 +644,11 @@ async def bond_analytics(isin: str, coupon_frequency: int, price_basis: str = "d
            "price_basis": price_basis,
            "price_basis_source": "NSE: CM-segment bonds are traded and settled on dirty price (bonds-traded-in-capital-market page)"
            if price_basis == "dirty" else "stated by the caller",
-           "conventions": "accrued interest Actual/Actual (SEBI CIR/IMD/DF-1/122/2016); discounting by coupon periods",
+           "conventions": "coupons and accrued interest Actual/Actual (SEBI NCS master circular of 15-Oct-2025, "
+                          "Chapter III; CIR/IMD/DF-1/122/2016): each coupon is the interest for the actual days of "
+                          "its period over a 365- or 366-day coupon year, so non-annual payments differ; dates are "
+                          "due dates, stepped back from the maturity; discounting by coupon periods. A bond issued "
+                          "before 2017 follows its own offer document in a leap year and around holidays",
            "warnings": bond.warnings}  # fmt: skip
     if tax_rate is not None:
         # live bond run 12: YTM x (1 - t) overstated the post-tax yield of a premium bond (pull-to-par is a
