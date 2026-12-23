@@ -339,9 +339,10 @@ def test_the_launcher_stays_the_jobs_main_process_and_ends_with_the_services_sta
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
 def test_a_stop_signal_reaches_the_service_and_the_launcher_waits_for_it(box, sig):
     """launchd stops a job by signalling its main process. INT is passed on as TERM: a script's background child
-    starts with INT ignored. The service takes a moment to stop, and the launcher must not leave before it."""
+    starts with INT ignored. The service takes a moment to stop, and the launcher must not leave before it. The
+    service ends by itself after a minute, so that it doesn't outlive a test that failed."""
     out = _service(box, 'trap \'echo stopping >> "$out"; sleep 0.5; echo stopped >> "$out"; exit 3\' TERM\n'
-                        'echo up >> "$out"\nwhile :; do sleep 0.05; done')  # fmt: skip
+                        'echo up >> "$out"\nfor _ in {1..600}; do sleep 0.1; done')  # fmt: skip
     p = _launch(box, "api", FINRESEARCH_API_PORT=str(_free_port()))
     try:
         _wait_for(out, "up")
