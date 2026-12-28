@@ -9,8 +9,12 @@
 reports on IPOs, stocks, mutual funds and bonds, tracks live market data, and turns your own broker statements into
 a portfolio with P&L, XIRR and capital-gains tax. Everything runs on your own machine.
 
-Research is done by Claude agents that must cite the exact page and line (or URL and time) behind every claim.
+AI agents do the research, and they must cite the exact page and line (or URL and time) behind every claim.
 Python, not the model, does all the arithmetic and checks every quote before anything is published.
+
+![Moving the NIFTY expiry price along the payoff of an iron condor: profit and loss follow at once, and the app marks its own expected value as "not validated"](docs/images/strategy-builder.gif)
+
+*The options strategy builder. What hasn't been validated is labelled so in the app.*
 
 > **Disclaimer.** FinResearch is a personal research tool, not investment advice, and not research published by a
 > SEBI-registered research analyst. Signals and forecasts are probabilities with stated uncertainty; some have no
